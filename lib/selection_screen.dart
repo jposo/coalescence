@@ -39,7 +39,7 @@ class _SelectionScreenState extends State<SelectionScreen> {
   @override
   void initState() {
     super.initState();
-    playBackgroundMusic();
+    // playBackgroundMusic();
     _loadCategories();
   }
 

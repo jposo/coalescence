@@ -24,7 +24,6 @@ class _GameScreenState extends State<GameScreen> {
 
   late Timer timer;
   StreamSubscription<AccelerometerEvent>? accelSub;
-
   bool canDetect = true;
   String? action;
 
