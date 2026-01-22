@@ -1,4 +1,4 @@
-name: Head2Head
+name: Hive
 description: "Heads Up Clone"
 # The following line prevents the package from being accidentally published to
 # pub.dev using `flutter pub publish`. This is preferred for private packages.
@@ -38,6 +38,9 @@ dependencies:
   shared_preferences: ^2.5.3
   file_picker: ^10.3.2
   audioplayers: ^6.5.0
+  http: ^1.6.0
+  flutter_dotenv: ^6.0.0
+  vibration: ^3.1.5
 
 dev_dependencies:
   flutter_launcher_icons: ^0.14.4
@@ -56,7 +59,7 @@ flutter_launcher_icons:
   ios: true
   image_path: "assets/icon.png"
   adaptive_icon_background: "#ffffff"
-  adaptive_icon_foreground: "assets/icon/icon.png"
+  adaptive_icon_foreground: "assets/icon.png"
 
 # For information on the generic Dart part of this file, see the
 # following page: https://dart.dev/tools/pub/pubspec
@@ -69,11 +72,11 @@ flutter:
   uses-material-design: true
 
   assets:
+    - .env
     - assets/categories.json
     - assets/sounds/correct.wav
     - assets/sounds/pass.wav
     - assets/sounds/countdown.wav
-    - assets/sounds/background.mp3
 
   # To add assets to your application, add an assets section, like this:
   # assets:

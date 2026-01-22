@@ -4,7 +4,7 @@ import 'game_screen.dart';
 import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter/services.dart';
-import 'package:audioplayers/audioplayers.dart';
+import 'settings_screen.dart';
 
 class SelectionScreen extends StatefulWidget {
   final ValueChanged<bool> onThemeChanged;
@@ -20,38 +20,26 @@ class SelectionScreen extends StatefulWidget {
 }
 
 class _SelectionScreenState extends State<SelectionScreen> {
-  final audioPlayer = AudioPlayer();
-
   Map<String, List<String>> categories = {};
+  Set<String> defaultCategories = {}; // Track which are from JSON
 
   String _searchQuery = "";
-
-  Future<void> playBackgroundMusic() async {
-    // Load the file from assets
-    await audioPlayer.setSource(AssetSource('sounds/background.mp3'));
-    // Loop the music forever
-    await audioPlayer.setVolume(0.1);
-    await audioPlayer.setReleaseMode(ReleaseMode.loop);
-    // Start playing
-    await audioPlayer.resume();
-  }
 
   @override
   void initState() {
     super.initState();
-    // playBackgroundMusic();
     _loadCategories();
   }
 
   Future<void> _loadCategories() async {
     // Set default categories
     String jsonString = await rootBundle.loadString('assets/categories.json');
-
     if (jsonString.isNotEmpty) {
       Map<String, dynamic> jsonMap = jsonDecode(jsonString);
       jsonMap.forEach((key, value) {
         if (value is List) {
           categories[key] = value.map((e) => e.toString()).toList();
+          defaultCategories.add(key); // Mark as default
         }
       });
     }
@@ -60,7 +48,6 @@ class _SelectionScreenState extends State<SelectionScreen> {
     final json = prefs.getString('categories');
     if (json != null) {
       Map<String, dynamic> savedMap = jsonDecode(json);
-
       savedMap.forEach((key, value) {
         if (value is List) {
           categories[key] = value.map((e) => e.toString()).toList();
@@ -72,7 +59,11 @@ class _SelectionScreenState extends State<SelectionScreen> {
 
   Future<void> _saveCategories() async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('categories', jsonEncode(categories));
+    // Only save custom categories (not default ones)
+    final customCategories = Map.fromEntries(
+      categories.entries.where((e) => !defaultCategories.contains(e.key)),
+    );
+    await prefs.setString('categories', jsonEncode(customCategories));
   }
 
   void addCustomCategory(String name, List<String> words) {
@@ -82,11 +73,112 @@ class _SelectionScreenState extends State<SelectionScreen> {
     _saveCategories();
   }
 
-  @override
-  void dispose() {
-    audioPlayer.stop();
-    audioPlayer.dispose();
-    super.dispose();
+  void updateCategory(String oldName, String newName, List<String> words) {
+    setState(() {
+      if (oldName != newName) {
+        categories.remove(oldName);
+        defaultCategories.remove(oldName);
+      }
+      categories[newName] = words;
+    });
+    _saveCategories();
+  }
+
+  void deleteCategory(String name) {
+    setState(() {
+      categories.remove(name);
+      defaultCategories.remove(name);
+    });
+    _saveCategories();
+  }
+
+  void _showCategoryModal(String categoryName, List<String> words) {
+    final isDefault = defaultCategories.contains(categoryName);
+
+    showModalBottomSheet(
+      context: context,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.play_arrow),
+              title: const Text('Play'),
+              onTap: () {
+                Navigator.pop(context);
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) =>
+                        GameScreen(words: words, category: categoryName),
+                  ),
+                );
+              },
+            ),
+            if (!isDefault) ...[
+              ListTile(
+                leading: const Icon(Icons.edit),
+                title: const Text('Edit'),
+                onTap: () async {
+                  Navigator.pop(context);
+                  final result = await Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => CustomCategoryScreen(
+                        initialName: categoryName,
+                        initialWords: words,
+                      ),
+                    ),
+                  );
+                  if (result != null && result is Map<String, dynamic>) {
+                    updateCategory(
+                      categoryName,
+                      result['name'],
+                      result['words'],
+                    );
+                  }
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.delete, color: Colors.red),
+                title: const Text(
+                  'Delete',
+                  style: TextStyle(color: Colors.red),
+                ),
+                onTap: () {
+                  Navigator.pop(context);
+                  _showDeleteConfirmation(categoryName);
+                },
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _showDeleteConfirmation(String categoryName) {
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Delete Category'),
+        content: Text('Are you sure you want to delete "$categoryName"?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () {
+              Navigator.pop(context);
+              deleteCategory(categoryName);
+            },
+            style: TextButton.styleFrom(foregroundColor: Colors.red),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -97,13 +189,22 @@ class _SelectionScreenState extends State<SelectionScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text("Head2Head"),
+        title: const Text("Hive"),
         centerTitle: false,
         actions: [
           IconButton(
             icon: Icon(widget.isDarkMode ? Icons.light_mode : Icons.dark_mode),
             onPressed: () {
               widget.onThemeChanged(!widget.isDarkMode);
+            },
+          ),
+          IconButton(
+            icon: const Icon(Icons.settings),
+            onPressed: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const SettingsScreen()),
+              );
             },
           ),
         ],
@@ -128,24 +229,68 @@ class _SelectionScreenState extends State<SelectionScreen> {
             ),
           ),
           Expanded(
-            child: ListView.separated(
-              padding: const EdgeInsets.symmetric(vertical: 8),
+            child: GridView.builder(
+              padding: const EdgeInsets.fromLTRB(8.0, 8.0, 8.0, 128.0),
+              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: 2,
+                childAspectRatio: 1.5,
+                crossAxisSpacing: 12,
+                mainAxisSpacing: 12,
+              ),
               itemCount: filtered.length,
-              separatorBuilder: (_, __) => const Divider(height: 1),
               itemBuilder: (context, index) {
                 final entry = filtered[index];
-                return ListTile(
-                  title: Text(entry.key),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: () {
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) =>
-                            GameScreen(words: entry.value, category: entry.key),
+                final isDefault = defaultCategories.contains(entry.key);
+
+                return Card(
+                  elevation: 2,
+                  child: InkWell(
+                    onTap: () => _showCategoryModal(entry.key, entry.value),
+                    borderRadius: BorderRadius.circular(12),
+                    child: Container(
+                      padding: const EdgeInsets.all(16),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        spacing: 8.0,
+                        children: [
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  entry.key,
+                                  style: Theme.of(context).textTheme.titleMedium
+                                      ?.copyWith(fontWeight: FontWeight.bold),
+                                  textAlign: TextAlign.center,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                              if (!isDefault) ...[
+                                const SizedBox(width: 4),
+                                Icon(
+                                  Icons.edit,
+                                  size: 16,
+                                  color: Theme.of(
+                                    context,
+                                  ).colorScheme.onSurfaceVariant,
+                                ),
+                              ],
+                            ],
+                          ),
+                          Text(
+                            '${entry.value.length} words',
+                            style: Theme.of(context).textTheme.bodySmall
+                                ?.copyWith(
+                                  color: Theme.of(
+                                    context,
+                                  ).colorScheme.onSurfaceVariant,
+                                ),
+                          ),
+                        ],
                       ),
-                    );
-                  },
+                    ),
+                  ),
                 );
               },
             ),
@@ -158,7 +303,6 @@ class _SelectionScreenState extends State<SelectionScreen> {
             context,
             MaterialPageRoute(builder: (_) => const CustomCategoryScreen()),
           );
-
           if (result != null && result is Map<String, dynamic>) {
             addCustomCategory(result['name'], result['words']);
           }

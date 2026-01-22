@@ -12,13 +12,21 @@ class MyApp extends StatefulWidget {
   State<MyApp> createState() => _MyAppState();
 }
 
-class _MyAppState extends State<MyApp> {
+class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
   bool _isDarkMode = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final brightness =
+        WidgetsBinding.instance.platformDispatcher.platformBrightness;
+    _isDarkMode = brightness == Brightness.dark;
+  }
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Heads Up Clone',
+      title: 'Hive',
       themeMode: _isDarkMode ? ThemeMode.dark : ThemeMode.light,
       theme: ThemeData(
         useMaterial3: true,
