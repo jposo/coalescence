@@ -189,7 +189,7 @@ class _SelectionScreenState extends State<SelectionScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text("Hive"),
+        title: const Text("Coalescence"),
         centerTitle: false,
         actions: [
           IconButton(

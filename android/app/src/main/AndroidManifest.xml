@@ -14,7 +14,7 @@
   />
 
     <application
-    android:label="Hive"
+    android:label="Coalescence"
     android:name="${applicationName}"
     android:icon="@mipmap/ic_launcher"
   >
