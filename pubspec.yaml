@@ -39,7 +39,6 @@ dependencies:
   file_picker: ^10.3.2
   audioplayers: ^6.5.0
   http: ^1.6.0
-  flutter_dotenv: ^6.0.0
   vibration: ^3.1.5
 
 dev_dependencies:
@@ -72,7 +71,6 @@ flutter:
   uses-material-design: true
 
   assets:
-    - .env
     - assets/categories.json
     - assets/sounds/correct.wav
     - assets/sounds/pass.wav
