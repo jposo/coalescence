@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:http/http.dart' as http;
 import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'gemini_service.dart';
 
 class CustomCategoryScreen extends StatefulWidget {
   final String? initialName;
@@ -33,132 +34,34 @@ class _CustomCategoryScreenState extends State<CustomCategoryScreen> {
     }
   }
 
-  Future<void> _generateWithGemini() async {
-    final categoryName = _nameController.text.trim();
-    if (categoryName.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please enter a category name first')),
-      );
-      return;
-    }
+  void _message(String text) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+  }
 
-    String? apiKey;
+  Future<void> _generateWithGemini() async {
+    final name = _nameController.text.trim();
+    if (name.isEmpty) return _message('Please enter a category name first');
+    setState(() => _isGenerating = true);
     try {
       final prefs = await SharedPreferences.getInstance();
-      apiKey = prefs.getString('apiKey');
-
-      if (apiKey == null || apiKey.isEmpty) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text(
-                'Please set your API key in the settings to use Gemini',
-              ),
-            ),
-          );
-        }
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('Failed to load API key')));
-      }
-      return;
-    }
-
-    if (apiKey == null || apiKey.isEmpty) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('API key not set. Please set it in the settings.'),
-          ),
-        );
-      }
-      return;
-    }
-
-    setState(() => _isGenerating = true);
-
-    try {
-      final response = await http.post(
-        Uri.parse(
-          'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent',
-        ),
-        headers: {'Content-Type': 'application/json', 'x-goog-api-key': apiKey},
-        body: jsonEncode({
-          'contents': [
-            {
-              'parts': [
-                {'text': categoryName},
-              ],
-            },
-          ],
-          'system_instruction': {
-            'parts': [
-              {
-                'text':
-                    'Your only task is to generate words or phrases based on a prompt or word/phrase you are given. Your target item count is 50. If you can generate more, do so. If there are less than 50 words or phrases for the given category, generate as many as you can. These will be used in a charades/heads-up style game. You will return ONLY a JSON array of strings, no other text. Example input: "animals"; example output: ["lion", "tiger", "elephant"]',
-              },
-            ],
-          },
-          'generationConfig': {
-            'temperature': 0.9,
-            'response_mime_type': 'application/json',
-            'response_schema': {
-              'type': 'object',
-              'properties': {
-                'colors': {
-                  'type': 'array',
-                  'items': {'type': 'string'},
-                },
-              },
-            },
-          },
-        }),
+      final key = prefs.getString('apiKey') ?? '';
+      if (key.isEmpty) return _message('Set your API key in Settings');
+      final saved = prefs.getString('model') ?? '';
+      final words = await generateWords(
+        name,
+        key,
+        saved.isEmpty ? defaultModel : saved,
       );
-
-      print("statusCode: ${response.statusCode}\nbody: ${response.body}");
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        final text = data['candidates'][0]['content']['parts'][0]['text'];
-        print("Generated Text: $text");
-
-        final jsonMatch = RegExp(r'\[.*?\]', dotAll: true).firstMatch(text);
-        if (jsonMatch != null) {
-          final json = jsonDecode(jsonMatch.group(0)!);
-          final generatedWords = (json as List)
-              .map((e) => e.toString().trim())
-              .where((w) => w.isNotEmpty)
-              .toList();
-
-          setState(() {
-            _words.addAll(generatedWords);
-          });
-
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: Text(
-                  'Added ${generatedWords.length} words from Gemini',
-                ),
-              ),
-            );
-          } else {
-            throw Exception("Could not parse words from response");
-          }
-        } else {
-          throw Exception("API Error: ${response.statusCode}");
-        }
-      }
+      if (!mounted) return;
+      final seen = _words.map((w) => w.toLowerCase()).toSet();
+      final fresh = words.where((w) => seen.add(w.toLowerCase())).toList();
+      setState(() => _words.addAll(fresh));
+      _message('Added ${fresh.length} words');
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('Error: $e')));
-      }
+      _message('$e');
     } finally {
-      setState(() => _isGenerating = false);
+      if (mounted) setState(() => _isGenerating = false);
     }
   }
 
@@ -193,16 +96,12 @@ class _CustomCategoryScreenState extends State<CustomCategoryScreen> {
   }
 
   void _saveCategory() {
-    if (_formKey.currentState!.validate() && _words.isNotEmpty) {
-      Navigator.pop(context, {
-        "name": _nameController.text.trim(),
-        "words": _words,
-      });
-    } else if (_words.length < 10) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please add at least 10 words')),
-      );
-    }
+    if (!_formKey.currentState!.validate()) return;
+    if (_words.length < 10) return _message('Please add at least 10 words');
+    Navigator.pop(context, {
+      "name": _nameController.text.trim(),
+      "words": _words,
+    });
   }
 
   @override

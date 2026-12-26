@@ -1,10 +1,11 @@
-import 'package:flutter/material.dart';
 import 'dart:async';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:sensors_plus/sensors_plus.dart';
-import 'post_game_screen.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:vibration/vibration.dart';
-import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'post_game_screen.dart';
 
 class GameScreen extends StatefulWidget {
   final List<String> words;
@@ -14,437 +15,252 @@ class GameScreen extends StatefulWidget {
 
   @override
   State<GameScreen> createState() => _GameScreenState();
-
-  Future<void> vibrateCorrect() async {
-    if (await Vibration.hasVibrator()) {
-      Vibration.vibrate(duration: 200);
-    }
-  }
-
-  Future<void> vibratePass() async {
-    if (await Vibration.hasVibrator()) {
-      Vibration.vibrate(pattern: [0, 100, 100, 100]);
-    }
-  }
-
-  Future<void> vibrateEnd() async {
-    if (await Vibration.hasVibrator()) {
-      Vibration.vibrate(pattern: [0, 200, 100, 200, 100, 200]);
-    }
-  }
 }
 
 class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
-  late List<String> words;
-  late List<bool> guessedWords;
-  late String currentWord;
-  int score = 0;
-  int index = 0;
-  int timeLeft = 90;
+  late final List<String> _words = [...widget.words]..shuffle();
+  final List<bool> _results = []; // one entry per ANSWERED word
+  final _tickPlayer = AudioPlayer();
+  final _fxPlayer = AudioPlayer();
 
-  late Timer timer;
-  StreamSubscription<GyroscopeEvent>? gyroSub;
-  bool canDetect = true;
+  Timer? _timer;
+  Timer? _flashTimer;
+  StreamSubscription<AccelerometerEvent>? _tiltSub;
 
-  static const double tiltThreshold = 2.0;
-  static const int cooldownMs = 800;
-  DateTime? lastActionTime;
-  String? action;
+  int _countdown = 3;
+  int _timeLeft = 90;
+  bool _started = false;
+  bool _paused = false;
+  bool _ended = false;
+  bool? _flash; // true = correct, false = pass
 
-  int preGameCountdown = 3;
-  bool started = false;
-  bool paused = false;
-  bool ended = false;
+  bool _sound = true;
+  bool _vibrate = true;
+  double _threshold = 7.0; // m/s² on the screen's z axis
+  double _z = 0;
+  bool _armed = false; // must return to upright before the next tilt
 
-  final player = AudioPlayer();
-
-  Future<void> playCorrectSound() async {
-    await player.play(AssetSource("sounds/correct.wav"));
-  }
-
-  Future<void> playPassSound() async {
-    await player.play(AssetSource("sounds/pass.wav"));
-  }
-
-  Future<void> playCountdown() async {
-    await player.play(AssetSource("sounds/countdown.wav"));
-  }
+  int get _score => _results.where((r) => r).length;
 
   @override
   void initState() {
     super.initState();
-    words = [...widget.words];
-    words.shuffle();
-    currentWord = words[index];
-    guessedWords = List.filled(words.length, false);
-    SystemChrome.setEnabledSystemUIMode(
-      SystemUiMode.manual,
-      overlays: [SystemUiOverlay.bottom],
+    WidgetsBinding.instance.addObserver(this);
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+    SystemChrome.setPreferredOrientations([
+      DeviceOrientation.landscapeLeft,
+      DeviceOrientation.landscapeRight,
+    ]);
+    _setUp();
+  }
+
+  Future<void> _setUp() async {
+    final prefs = await SharedPreferences.getInstance();
+    // Let sounds overlap instead of stealing audio focus from each other.
+    await AudioPlayer.global.setAudioContext(
+      AudioContextConfig(focus: AudioContextConfigFocus.mixWithOthers).build(),
     );
-    startPreGameCountdown();
+    if (!mounted) return;
+    setState(() {
+      _timeLeft = prefs.getInt('roundSeconds') ?? 90;
+      _sound = prefs.getBool('sound') ?? true;
+      _vibrate = prefs.getBool('vibrate') ?? true;
+      _threshold = prefs.getDouble('tiltThreshold') ?? 7.0;
+    });
+    _play(_tickPlayer, 'countdown');
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) => _onTick());
+  }
+
+  void _play(AudioPlayer player, String name) {
+    if (_sound) player.play(AssetSource('sounds/$name.wav'));
+  }
+
+  Future<void> _buzz(List<int> pattern) async {
+    if (_vibrate && await Vibration.hasVibrator()) {
+      Vibration.vibrate(pattern: pattern);
+    }
+  }
+
+  void _onTick() {
+    if (!mounted || _paused || _ended) return;
+    if (!_started) {
+      setState(() {
+        if (_countdown > 0) {
+          _countdown--;
+        } else {
+          _started = true;
+          _listenToTilt();
+        }
+      });
+      return;
+    }
+    setState(() => _timeLeft--);
+    if (_timeLeft == 3) _play(_tickPlayer, 'countdown');
+    if (_timeLeft <= 0) _endGame();
+  }
+
+  // Phone on forehead: z is about 0. Screen to floor: z < 0 (correct).
+  // Screen to ceiling: z > 0 (pass).
+  void _listenToTilt() {
+    _tiltSub = accelerometerEventStream(
+      samplingPeriod: SensorInterval.gameInterval,
+    ).listen((e) {
+      _z = _z * 0.6 + e.z * 0.4; // smooth out shakes
+      if (_paused || _ended) return;
+      if (!_armed) {
+        if (_z.abs() < 4 && _flash == null) _armed = true;
+      } else if (_z.abs() > _threshold) {
+        _answer(_z < 0);
+      }
+    });
+  }
+
+  void _answer(bool correct) {
+    _armed = false;
+    setState(() {
+      _results.add(correct);
+      if (_results.length == _words.length) {
+        _words.addAll([...widget.words]..shuffle());
+      }
+      _flash = correct;
+    });
+    _play(_fxPlayer, correct ? 'correct' : 'pass');
+    _buzz(correct ? [0, 200] : [0, 100, 100, 100]);
+    _flashTimer?.cancel();
+    _flashTimer = Timer(const Duration(milliseconds: 600), () {
+      if (mounted) setState(() => _flash = null);
+    });
+  }
+
+  void _pause() {
+    if (_paused || _ended) return;
+    if (_tickPlayer.state == PlayerState.playing) _tickPlayer.pause();
+    setState(() => _paused = true);
+  }
+
+  void _resume() {
+    if (_tickPlayer.state == PlayerState.paused) _tickPlayer.resume();
+    _armed = false;
+    setState(() => _paused = false);
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    super.didChangeAppLifecycleState(state);
-
-    if (state == AppLifecycleState.paused ||
-        state == AppLifecycleState.inactive) {
-      if (started && ended && paused) {
-        _pauseGame();
-      }
-    }
-  }
-
-  void startPreGameCountdown() {
-    playCountdown();
-    Timer.periodic(const Duration(seconds: 1), (t) {
-      if (preGameCountdown > 0) {
-        setState(() => preGameCountdown--);
-      } else {
-        t.cancel();
-        if (!mounted) return;
-        setState(() {
-          preGameCountdown = 0;
-          started = true;
-        });
-        startTimer();
-        listenToTilt();
-      }
-    });
-  }
-
-  void startTimer() {
-    timer = Timer.periodic(const Duration(seconds: 1), (t) {
-      if (!mounted) {
-        t.cancel();
-        return;
-      }
-
-      if (paused) {
-        return;
-      }
-
-      setState(() {
-        if (timeLeft > 0) {
-          timeLeft--;
-          if (timeLeft == 3) {
-            playCountdown();
-          }
-        } else {
-          t.cancel();
-          _endGame();
-        }
-      });
-    });
-  }
-
-  void listenToTilt() {
-    gyroSub = gyroscopeEvents.listen((GyroscopeEvent event) {
-      if (!mounted || !started || ended || paused) return;
-
-      if (lastActionTime != null) {
-        final elapsed = DateTime.now()
-            .difference(lastActionTime!)
-            .inMilliseconds;
-        if (elapsed < cooldownMs) {
-          return;
-        }
-      }
-
-      // if (event.x > -tiltThreshold && event.x < tiltThreshold) {
-      //   canDetect = true;
-      //   setState(() {
-      //     action = null;
-      //   });
-      // }
-      // if (!canDetect) return;
-      //
-      final orientation = MediaQuery.of(context).orientation;
-      final tiltValue = orientation == Orientation.portrait
-          ? event.x
-          : -event.y;
-
-      if (tiltValue > tiltThreshold) {
-        markPass();
-        showIndicator("pass");
-      } else if (tiltValue < -tiltThreshold) {
-        markCorrect();
-        showIndicator("correct");
-      }
-    });
-  }
-
-  void markCorrect() {
-    if (!mounted) return;
-    lastActionTime = DateTime.now();
-    setState(() {
-      score++;
-      guessedWords[index] = true;
-      nextWord();
-    });
-    playCorrectSound();
-  }
-
-  void markPass() {
-    if (!mounted) return;
-    lastActionTime = DateTime.now();
-    setState(() {
-      nextWord();
-    });
-    playPassSound();
-  }
-
-  void nextWord() {
-    if (!mounted) return;
-    index++;
-    if (index >= words.length) {
-      expandArray();
-    }
-    setState(() {
-      currentWord = words[index];
-    });
-  }
-
-  void expandArray() {
-    setState(() {
-      words.addAll([...widget.words]);
-      guessedWords.addAll(List.filled(widget.words.length, false));
-    });
-  }
-
-  void showIndicator(String type) {
-    if (!mounted) return;
-    setState(() {
-      action = type;
-      // canDetect = false;
-    });
-
-    Future.delayed(const Duration(milliseconds: 500), () {
-      if (mounted) {
-        setState(() {
-          action = null;
-        });
-      }
-      ;
-    });
-  }
-
-  @override
-  void dispose() {
-    timer.cancel();
-    gyroSub?.cancel();
-    super.dispose();
-  }
-
-  void _pauseGame() {
-    if (!mounted) return;
-    setState(() {
-      paused = true;
-    });
-  }
-
-  void _resumeGame() {
-    if (!mounted) return;
-    setState(() {
-      paused = false;
-    });
+    if (state != AppLifecycleState.resumed) _pause();
   }
 
   void _endGame() {
-    if (!mounted || ended) return;
-
-    setState(() => ended = true);
-
-    final wordsPlayed = index < words.length ? index + 1 : words.length;
-
+    if (_ended) return;
+    _ended = true;
+    if (_paused) _tickPlayer.stop(); // quit early
+    _buzz([0, 200, 100, 200, 100, 200]);
     Navigator.pushReplacement(
       context,
       MaterialPageRoute(
         builder: (_) => PostGameScreen(
-          score: score,
+          score: _score,
           category: widget.category,
-          words: words.sublist(0, wordsPlayed),
-          guessedWord: guessedWords.sublist(0, index + 1),
+          words: _words.sublist(0, _results.length),
+          guessedWord: [..._results],
         ),
       ),
     );
   }
 
   @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: Theme.of(context).colorScheme.primaryContainer,
-      body: Stack(
-        children: [
-          if (!started)
-            Center(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                spacing: 20,
-                children: [
-                  Text(
-                    "Get Ready!",
-                    style: TextStyle(
-                      fontSize: 48,
-                      fontWeight: FontWeight.bold,
-                      color: Theme.of(context).colorScheme.onPrimaryContainer,
-                    ),
-                  ),
-                  Text(
-                    preGameCountdown > 0 ? "$preGameCountdown" : "GO!",
-                    style: TextStyle(
-                      fontSize: 72,
-                      fontWeight: FontWeight.bold,
-                      color: Theme.of(context).colorScheme.onPrimaryContainer,
-                    ),
-                  ),
-                ],
-              ),
-            ),
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _timer?.cancel();
+    _flashTimer?.cancel();
+    _tiltSub?.cancel();
+    _fxPlayer.dispose();
+    // Let the final ticks finish before releasing the player.
+    if (_ended && _tickPlayer.state == PlayerState.playing) {
+      _tickPlayer.onPlayerComplete.first
+          .timeout(const Duration(seconds: 5), onTimeout: () {})
+          .whenComplete(_tickPlayer.dispose);
+    } else {
+      _tickPlayer.dispose();
+    }
+    SystemChrome.setPreferredOrientations([]);
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    super.dispose();
+  }
 
-          if (started && action == null && !paused)
-            Center(
-              child: Center(
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  spacing: 20,
-                  children: [
-                    Text(
-                      "$timeLeft",
-                      style: TextStyle(
-                        fontSize: 36,
-                        color: Theme.of(context).colorScheme.onPrimaryContainer,
-                      ),
-                    ),
-                    Text(
-                      currentWord,
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        fontSize: 64,
-                        fontWeight: FontWeight.bold,
-                        color: Theme.of(context).colorScheme.onPrimaryContainer,
-                      ),
-                    ),
-                    Text(
-                      "$score",
-                      style: TextStyle(
-                        fontSize: 24,
-                        color: Theme.of(
-                          context,
-                        ).colorScheme.onPrimaryContainer.withAlpha(128),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          if (action != null && !paused)
-            Container(
-              color: action == "correct"
-                  ? Colors.green.withValues(alpha: 0.8)
-                  : Colors.red.withValues(alpha: 0.8),
-              child: Center(
-                child: Text(
-                  action == "correct" ? "Correct!" : "Pass",
-                  style: const TextStyle(
-                    fontSize: 64,
-                    fontWeight: FontWeight.bold,
-                    color: Colors.white,
-                  ),
-                ),
-              ),
-            ),
-          if (paused)
-            Container(
-              color: Colors.black.withValues(alpha: 0.85),
-              child: Center(
-                child: Card(
-                  margin: const EdgeInsets.all(32),
-                  child: Padding(
-                    padding: const EdgeInsets.all(32),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      spacing: 16,
-                      children: [
-                        const Icon(Icons.pause_circle_outline, size: 32),
-                        const Text(
-                          "Game Paused",
-                          style: TextStyle(
-                            fontSize: 24,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                        Row(
-                          // crossAxisAlignment: CrossAxisAlignment.center,
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            const Icon(Icons.star, size: 28),
-                            const SizedBox(width: 4),
-                            Text(
-                              "$score pts",
-                              style: const TextStyle(fontSize: 16),
-                            ),
-
-                            const SizedBox(width: 8),
-
-                            const Icon(Icons.timer, size: 28),
-                            const SizedBox(width: 4),
-                            Text(
-                              "$timeLeft s",
-                              style: const TextStyle(fontSize: 16),
-                            ),
-                          ],
-                        ),
-                        TextButton.icon(
-                          onPressed: _resumeGame,
-                          icon: const Icon(Icons.play_arrow, size: 28),
-                          label: const Text(
-                            "Resume",
-                            style: TextStyle(fontSize: 16),
-                          ),
-                          style: TextButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(horizontal: 32),
-                          ),
-                        ),
-                        TextButton.icon(
-                          onPressed: _endGame,
-                          icon: const Icon(Icons.stop, size: 28),
-                          label: const Text(
-                            "End Game",
-                            style: TextStyle(fontSize: 16),
-                          ),
-                          style: TextButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(horizontal: 32),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-        ],
+  Widget _big(String text, double size, Color color) => Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 24),
+    child: FittedBox(
+      fit: BoxFit.scaleDown,
+      child: Text(
+        text,
+        style: TextStyle(
+          fontSize: size,
+          fontWeight: FontWeight.bold,
+          color: color,
+        ),
       ),
-      floatingActionButton: started && !paused
-          ? Column(
-              mainAxisAlignment: MainAxisAlignment.start,
-              children: [
-                const SizedBox(height: 48),
-                // FloatingActionButton(
-                //   onPressed: _endGame,
-                //   backgroundColor: Theme.of(context).colorScheme.surfaceDim,
-                //   child: const Icon(Icons.close),
-                // ),
-                // const SizedBox(height: 16),
-                FloatingActionButton(
-                  onPressed: _pauseGame,
-                  backgroundColor: Theme.of(context).colorScheme.surfaceDim,
-                  child: const Icon(Icons.pause),
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final ink = colors.onPrimaryContainer;
+    final List<Widget> content;
+    if (_paused) {
+      content = [
+        _big('Paused', 48, ink),
+        _big('$_score pts · ${_timeLeft}s left', 20, ink),
+        FilledButton(onPressed: _resume, child: const Text('Resume')),
+        TextButton(onPressed: _endGame, child: const Text('End Game')),
+      ];
+    } else if (!_started) {
+      content = [
+        _big('Place on forehead', 36, ink),
+        _big(_countdown > 0 ? '$_countdown' : 'GO!', 72, ink),
+      ];
+    } else if (_flash != null) {
+      content = [_big(_flash! ? 'Correct!' : 'Pass', 72, Colors.white)];
+    } else {
+      content = [
+        _big('$_timeLeft', 36, ink),
+        _big(_words[_results.length], 72, ink),
+        _big('$_score', 24, ink),
+      ];
+    }
+
+    return PopScope(
+      canPop: !_started,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _pause();
+      },
+      child: Scaffold(
+        backgroundColor: _flash == null || _paused
+            ? colors.primaryContainer
+            : (_flash! ? Colors.green : Colors.red),
+        body: SafeArea(
+          child: Stack(
+            children: [
+              Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  spacing: 16,
+                  children: content,
                 ),
-              ],
-            )
-          : null,
+              ),
+              if (_started && !_paused)
+                Positioned(
+                  top: 16,
+                  right: 16,
+                  child: IconButton.filledTonal(
+                    onPressed: _pause,
+                    icon: const Icon(Icons.pause),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

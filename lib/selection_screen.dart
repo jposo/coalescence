@@ -67,9 +67,11 @@ class _SelectionScreenState extends State<SelectionScreen> {
   }
 
   void addCustomCategory(String name, List<String> words) {
-    setState(() {
-      categories[name] = words;
-    });
+    var unique = name;
+    for (var i = 2; categories.containsKey(unique); i++) {
+      unique = '$name ($i)';
+    }
+    setState(() => categories[unique] = words);
     _saveCategories();
   }
 
