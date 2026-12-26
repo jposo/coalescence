@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter/services.dart';
 import 'settings_screen.dart';
+import 'category_view.dart';
 
 class SelectionScreen extends StatefulWidget {
   final ValueChanged<bool> onThemeChanged;
@@ -24,6 +25,7 @@ class _SelectionScreenState extends State<SelectionScreen> {
   Set<String> defaultCategories = {}; // Track which are from JSON
 
   String _searchQuery = "";
+  bool _isGrid = true;
 
   @override
   void initState() {
@@ -54,6 +56,7 @@ class _SelectionScreenState extends State<SelectionScreen> {
         }
       });
     }
+    _isGrid = prefs.getBool('gridView') ?? true;
     setState(() {});
   }
 
@@ -195,6 +198,15 @@ class _SelectionScreenState extends State<SelectionScreen> {
         centerTitle: false,
         actions: [
           IconButton(
+            icon: Icon(_isGrid ? Icons.view_list : Icons.grid_view),
+            tooltip: _isGrid ? 'List view' : 'Grid view',
+            onPressed: () async {
+              setState(() => _isGrid = !_isGrid);
+              final prefs = await SharedPreferences.getInstance();
+              await prefs.setBool('gridView', _isGrid);
+            },
+          ),
+          IconButton(
             icon: Icon(widget.isDarkMode ? Icons.light_mode : Icons.dark_mode),
             onPressed: () {
               widget.onThemeChanged(!widget.isDarkMode);
@@ -231,70 +243,11 @@ class _SelectionScreenState extends State<SelectionScreen> {
             ),
           ),
           Expanded(
-            child: GridView.builder(
-              padding: const EdgeInsets.fromLTRB(8.0, 8.0, 8.0, 128.0),
-              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: 2,
-                childAspectRatio: 1.5,
-                crossAxisSpacing: 12,
-                mainAxisSpacing: 12,
-              ),
-              itemCount: filtered.length,
-              itemBuilder: (context, index) {
-                final entry = filtered[index];
-                final isDefault = defaultCategories.contains(entry.key);
-
-                return Card(
-                  elevation: 2,
-                  child: InkWell(
-                    onTap: () => _showCategoryModal(entry.key, entry.value),
-                    borderRadius: BorderRadius.circular(12),
-                    child: Container(
-                      padding: const EdgeInsets.all(16),
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        spacing: 8.0,
-                        children: [
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Flexible(
-                                child: Text(
-                                  entry.key,
-                                  style: Theme.of(context).textTheme.titleMedium
-                                      ?.copyWith(fontWeight: FontWeight.bold),
-                                  textAlign: TextAlign.center,
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                              if (!isDefault) ...[
-                                const SizedBox(width: 4),
-                                Icon(
-                                  Icons.edit,
-                                  size: 16,
-                                  color: Theme.of(
-                                    context,
-                                  ).colorScheme.onSurfaceVariant,
-                                ),
-                              ],
-                            ],
-                          ),
-                          Text(
-                            '${entry.value.length} words',
-                            style: Theme.of(context).textTheme.bodySmall
-                                ?.copyWith(
-                                  color: Theme.of(
-                                    context,
-                                  ).colorScheme.onSurfaceVariant,
-                                ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                );
-              },
+            child: CategoryView(
+              entries: filtered,
+              defaults: defaultCategories,
+              isGrid: _isGrid,
+              onTap: _showCategoryModal,
             ),
           ),
         ],
