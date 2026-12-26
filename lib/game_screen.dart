@@ -182,7 +182,7 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
     } else {
       _tickPlayer.dispose();
     }
-    SystemChrome.setPreferredOrientations([]);
+    SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     super.dispose();
   }
